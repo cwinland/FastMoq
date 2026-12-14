@@ -67,7 +67,7 @@ namespace FastMoq.Extensions
         /// </summary>
         /// <param name="mocker">The mocker.</param>
         /// <param name="method">The expected HTTP method.</param>
-        /// <param name="requestUriOrPath">The absolute URI or relative path to match.</param>
+        /// <param name="requestUriOrPath">An absolute URI or a request path and optional query, with or without a leading slash.</param>
         /// <param name="responseFactory">Factory used to create the HTTP response for a matching request.</param>
         public static void WhenHttpRequest(this Mocker mocker, HttpMethod method, string requestUriOrPath, Func<HttpResponseMessage> responseFactory)
         {
@@ -84,7 +84,7 @@ namespace FastMoq.Extensions
         /// </summary>
         /// <param name="mocker">The mocker.</param>
         /// <param name="method">The expected HTTP method.</param>
-        /// <param name="requestUriOrPath">The absolute URI or relative path to match.</param>
+        /// <param name="requestUriOrPath">An absolute URI or a request path and optional query, with or without a leading slash.</param>
         /// <param name="json">The JSON payload returned to matching requests.</param>
         /// <param name="statusCode">The response status code.</param>
         public static void WhenHttpRequestJson(this Mocker mocker, HttpMethod method, string requestUriOrPath, string json, HttpStatusCode statusCode = HttpStatusCode.OK)
@@ -136,7 +136,8 @@ namespace FastMoq.Extensions
 
         private static Func<HttpRequestMessage, bool> CreateRequestMatcher(HttpMethod method, string requestUriOrPath)
         {
-            if (Uri.TryCreate(requestUriOrPath, UriKind.Absolute, out var absoluteUri))
+            // A leading slash is an HTTP path here, even where System.Uri treats it as an absolute file URI.
+            if (!requestUriOrPath.StartsWith('/') && Uri.TryCreate(requestUriOrPath, UriKind.Absolute, out var absoluteUri))
             {
                 return request => request.Method == method && request.RequestUri == absoluteUri;
             }
