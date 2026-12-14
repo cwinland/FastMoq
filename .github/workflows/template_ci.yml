@@ -137,22 +137,29 @@ jobs:
           minor="${minor:-0}"
           tfm="net${major}.${minor}"
           echo "Testing for $tfm"
+          failures=()
           for proj in ${{ inputs.projects }}; do
             if ! grep -Eiq "net${major}\\.${minor}" "$proj"; then
               echo "Skipping test $proj (missing $tfm)"
               echo "[TEST] $proj ($tfm)" >> skipped.txt
               continue
             fi
-            resultsDir="TestResults/${tfm}"
+            resultsDir="TestResults/${tfm}/$(basename "$proj" .csproj)"
             mkdir -p "$resultsDir"
-            dotnet test "$proj" --framework "$tfm" --no-build --no-restore --configuration Release \
+            if ! dotnet test "$proj" --framework "$tfm" --no-build --no-restore --configuration Release \
               --logger "trx;LogFileName=${tfm}-results.trx" \
               --collect "XPlat Code Coverage" \
-              --results-directory "$resultsDir" || echo "Test failures captured for $proj ($tfm)"
+              --results-directory "$resultsDir"; then
+              failures+=("$proj")
+            fi
           done
+          if (( ${#failures[@]} )); then
+            printf 'Test run failed: %s\n' "${failures[@]}" >&2
+            exit 1
+          fi
 
-      - name: Upload test results
-        if: always()
+      - name: Upload test results and coverage
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: test-results-${{ matrix.framework }}
@@ -194,7 +201,7 @@ jobs:
           echo "All frameworks succeeded." >> $GITHUB_STEP_SUMMARY
 
       - name: Download test artifacts
-        if: steps.aggregate.outputs.matrix-status == 'success'
+        if: ${{ !cancelled() }}
         uses: actions/download-artifact@v8
         with:
           pattern: test-results-*
@@ -202,7 +209,7 @@ jobs:
           merge-multiple: true
 
       - name: Coverage summary
-        if: steps.aggregate.outputs.matrix-status == 'success'
+        if: ${{ !cancelled() && steps.aggregate.outputs.matrix-status == 'success' }}
         run: |
           set -euo pipefail
           shopt -s globstar nullglob

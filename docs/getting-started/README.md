@@ -138,6 +138,15 @@ Important package boundaries in the current v4 line:
 - if you are unsure whether your web tests need another package, see the web-helper notes in [Testing Guide](./testing-guide.md#controller-testing) and the migration-specific notes in [Framework and web helper migration](../migration/framework-and-web-helpers.md#web-test-helpers)
 - for the full analyzer catalog and package-aware migration guidance, see [Migration Guide](../migration/README.md#analyzer-catalog)
 
+#### .NET 10 validation advisory
+
+Scanners may report `Microsoft.Extensions.Validation` 10.0.0 ([CVE-2026-136568](https://github.com/advisories/GHSA-rqwp-67g9-2w53)) through FastMoq packages. The ASP.NET Core shared framework supplies the validation assembly; upgrading FastMoq does not change it.
+
+For protection, run on **ASP.NET Core 10.0.16 or later** (included in SDK 10.0.405 or 10.0.116, or a later serviced SDK). Rebuild and redeploy self-contained apps with a patched runtime.
+
+- **Package pruning on (the .NET 10 default):** To optionally clear the finding in a test project, add `<FrameworkReference Include="Microsoft.AspNetCore.App" />` to that project. NuGet reports `NU1510` for explicit `Microsoft.Extensions.*` package references the shared framework supplies. Remove those references or add `NU1510` to that project's `NoWarn`. If `TreatWarningsAsErrors` is enabled, one of these changes is required for restore to succeed.
+- **Package pruning off:** Reference `Microsoft.Extensions.Validation` 10.0.16 or later. This raises `Microsoft.Extensions.Options`, `Microsoft.Extensions.Primitives`, and `Microsoft.Extensions.DependencyInjection.Abstractions` to at least 10.0.16. If central transitive pins hold them below the required version, restore fails with `NU1109` until those pins are raised.
+
 #### EF Core package topology and version alignment
 
 The aggregate `FastMoq` package intentionally includes `FastMoq.Database`, and that helper package brings EF Core test-helper dependencies such as `Microsoft.EntityFrameworkCore.InMemory`.

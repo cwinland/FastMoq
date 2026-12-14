@@ -175,24 +175,43 @@ namespace FastMoq.Tests
             (await Mocks.GetStringContent(matched.Content)).Should().Be("[{'id':99}]");
         }
 
-        [Fact]
-        public async Task WhenHttpRequest_ShouldMatchMethodAndPath_AndFallbackToDefaultResponse()
+        [Theory]
+        [InlineData("/api/orders/42?detail=full")]
+        [InlineData("api/orders/42?detail=full")]
+        public async Task WhenHttpRequest_ShouldMatchMethodPathAndQuery_AndFallbackToDefaultResponse(string route)
         {
-            Mocks.WhenHttpRequest(HttpMethod.Get, "/api/orders/42", () =>
+            Mocks.WhenHttpRequest(HttpMethod.Get, route, () =>
                 new HttpResponseMessage
                 {
                     StatusCode = HttpStatusCode.Accepted,
                     Content = new StringContent("[{'id':42}]"),
                 });
 
-            var matched = await Component.http.GetAsync(new Uri("api/orders/42", UriKind.Relative));
-            var unmatched = await Component.http.GetAsync(new Uri("api/orders/7", UriKind.Relative));
+            using var matched = await Component.http.GetAsync("api/orders/42?detail=full");
+            using var differentPath = await Component.http.GetAsync("api/orders/7?detail=full");
+            using var differentQuery = await Component.http.GetAsync("api/orders/42?detail=summary");
+            using var differentMethod = await Component.http.PostAsync("api/orders/42?detail=full", null);
 
             matched.StatusCode.Should().Be(HttpStatusCode.Accepted);
             (await Mocks.GetStringContent(matched.Content)).Should().Be("[{'id':42}]");
 
-            unmatched.StatusCode.Should().Be(HttpStatusCode.OK);
-            (await Mocks.GetStringContent(unmatched.Content)).Should().Be("[{'id':1}]");
+            differentPath.StatusCode.Should().Be(HttpStatusCode.OK);
+            (await Mocks.GetStringContent(differentPath.Content)).Should().Be("[{'id':1}]");
+            differentQuery.StatusCode.Should().Be(HttpStatusCode.OK);
+            differentMethod.StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Fact]
+        public async Task WhenHttpRequest_ShouldMatchHost_WhenRouteIsAnAbsoluteUri()
+        {
+            const string Route = "https://orders.fastmoq.test/api/orders";
+            Mocks.WhenHttpRequest(HttpMethod.Get, Route, () => new HttpResponseMessage(HttpStatusCode.Accepted));
+
+            using var matched = await Component.http.GetAsync(Route);
+            using var differentHost = await Component.http.GetAsync("https://other.fastmoq.test/api/orders");
+
+            matched.StatusCode.Should().Be(HttpStatusCode.Accepted);
+            differentHost.StatusCode.Should().Be(HttpStatusCode.OK);
         }
 
         [Fact]

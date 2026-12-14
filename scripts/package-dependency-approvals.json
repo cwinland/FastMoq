@@ -1,0 +1,14 @@
+{
+  "version": "4.5.1",
+  "changes": [
+    {
+      "package": "FastMoq",
+      "targetFrameworks": ["net8.0", "net9.0", "net10.0"],
+      "kind": "frameworkReference",
+      "name": "Microsoft.AspNetCore.App",
+      "before": null,
+      "after": "present",
+      "reason": "Keeps FastMoq's own build graph free of framework-supplied package findings; consumer-neutral because FastMoq's dependency packages already declare this framework reference."
+    }
+  ]
+}

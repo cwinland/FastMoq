@@ -11,3 +11,17 @@ jobs:
     with:
       projects: "FastMoq.Tests/FastMoq.Tests.csproj FastMoq.Tests.Web/FastMoq.Tests.Web.csproj FastMoq.Analyzers.Tests/FastMoq.Analyzers.Tests.csproj"
       frameworks: '["8.0.x","9.0.x","10.0.x"]'
+
+  dependency-gate:
+    name: Verify packed dependency contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+      - name: Pack and compare dependencies with the latest stable release
+        shell: pwsh
+        run: ./scripts/Test-PackageDependencies.ps1 -PackageDirectory artifacts -PackForPullRequest -ApprovalsPath scripts/package-dependency-approvals.json
