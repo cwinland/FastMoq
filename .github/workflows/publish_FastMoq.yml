@@ -19,6 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.verify_tag.outputs.version }}
+      commit: ${{ steps.verify_tag.outputs.commit }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -44,25 +45,57 @@ jobs:
             echo "Tag $TAG_NAME is not valid SemVer" >&2; exit 1;
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$TAG_COMMIT" >> "$GITHUB_OUTPUT"
           echo "Validated tag $TAG_NAME (version $VERSION) is based on master."
 
-  tests:
-    name: Reusable test matrix (net8/net9/net10)
+  ci-gate:
+    name: Reuse successful master CI for release commit
     needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
     permissions:
       actions: read
       contents: read
-      packages: read
-      security-events: write
-    uses: ./.github/workflows/template_ci.yml
-    with:
-      projects: "FastMoq.Tests/FastMoq.Tests.csproj FastMoq.Tests.Web/FastMoq.Tests.Web.csproj FastMoq.Analyzers.Tests/FastMoq.Analyzers.Tests.csproj"
-      frameworks: '["8.0.x","9.0.x","10.0.x"]'
+    steps:
+      # Manual releases reuse CI for the tagged commit, never the latest master commit.
+      - name: Wait for exact-commit CI success
+        uses: actions/github-script@v8
+        env:
+          RELEASE_COMMIT: ${{ needs.verify.outputs.commit }}
+        with:
+          script: |
+            const sha = process.env.RELEASE_COMMIT;
+            const deadline = Date.now() + 30 * 60 * 1000;
+            while (Date.now() < deadline) {
+              const { data } = await github.rest.actions.listWorkflowRuns({
+                ...context.repo,
+                workflow_id: 'ci_master.yml',
+                branch: 'master',
+                event: 'push',
+                head_sha: sha,
+                per_page: 100
+              });
+              const run = data.workflow_runs
+                .filter(run => run.head_sha === sha && run.head_branch === 'master' && run.event === 'push')
+                .sort((a, b) => b.run_number - a.run_number || b.run_attempt - a.run_attempt)[0];
+              if (!run) {
+                throw new Error(`No CI (master) run exists for release commit ${sha}. Publishing is blocked.`);
+              }
+              core.info(`CI (master): ${run.html_url} (${run.status}, ${run.conclusion ?? 'pending'})`);
+              if (run.status === 'completed') {
+                if (run.conclusion !== 'success') {
+                  throw new Error(`CI (master) for ${sha} concluded ${run.conclusion}. Publishing is blocked.`);
+                }
+                return;
+              }
+              await new Promise(resolve => setTimeout(resolve, 15000));
+            }
+            throw new Error(`Timed out waiting 30 minutes for CI (master) for ${sha}. Publishing is blocked.`);
 
   package:
     name: Build & Pack (multi-TFM)
     runs-on: ubuntu-latest
-    needs: [tests, verify]
+    needs: [ci-gate, verify]
     env:
       VERSION: ${{ needs.verify.outputs.version }}
     steps:
@@ -180,11 +213,21 @@ jobs:
           FOUND=$(curl -s https://api.nuget.org/v3-flatcontainer/fastmoq/index.json | jq -r '.versions[]' | grep -Fx "$VERSION" || true)
           if [[ -n "$FOUND" ]]; then
             echo "Version $VERSION already on NuGet – skipping push."; exit 0; fi
+      # NuGet.org policy: owner cwinland, repository FastMoq,
+      # workflow publish_FastMoq.yml, no environment. NUGET_USER is the
+      # NuGet profile name (not email) for the account with publishing access.
+      - name: NuGet login (Trusted Publishing)
+        uses: NuGet/login@v1
+        id: nuget_login
+        with:
+          user: ${{ secrets.NUGET_USER }}
       - name: Push packages
         id: push
+        env:
+          NUGET_API_KEY: ${{ steps.nuget_login.outputs.NUGET_API_KEY }}
         run: |
           set -euo pipefail
-          OUTPUT=$(dotnet nuget push artifacts/*.nupkg -s https://api.nuget.org/v3/index.json -k ${{ secrets.NUGET_API_KEY }} --skip-duplicate 2>&1 || true)
+          OUTPUT=$(dotnet nuget push artifacts/*.nupkg -s https://api.nuget.org/v3/index.json -k "$NUGET_API_KEY" --skip-duplicate 2>&1 || true)
           echo "$OUTPUT"
           STATUS=failed
           if echo "$OUTPUT" | grep -q "Your package was pushed"; then STATUS=success; fi

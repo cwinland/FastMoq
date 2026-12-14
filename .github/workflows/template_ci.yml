@@ -17,6 +17,13 @@ permissions:
   actions: read
 
 jobs:
+  workflow-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test release CI gate
+        run: node --test .github/tests/release-ci.test.cjs
+
   codeql:
     uses: ./.github/workflows/codeql.yml
 

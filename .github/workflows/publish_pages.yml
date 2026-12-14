@@ -46,16 +46,13 @@ jobs:
             echo "should_publish=false" >> "$GITHUB_OUTPUT"
           fi
 
-  deploy:
+  build:
     needs: detect-api-doc-changes
     # Only run for successful CI completion or manual dispatch
     if: >-
       ${{ ((github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') || github.event_name == 'workflow_dispatch') && needs.detect-api-doc-changes.outputs.should_publish == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -92,6 +89,15 @@ jobs:
         with:
           path: ./Help  # adjust if your site source is elsewhere
 
+  # Keep deployment separate so artifact discovery does not immediately follow upload.
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
