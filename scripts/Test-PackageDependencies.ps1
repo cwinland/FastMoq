@@ -1,6 +1,8 @@
+[CmdletBinding(DefaultParameterSetName = 'Publish')]
 param(
     [Parameter(Mandatory)][string]$PackageDirectory,
-    [Parameter(Mandatory)][string]$Version,
+    [Parameter(Mandatory, ParameterSetName = 'Publish')][string]$Version,
+    [Parameter(Mandatory, ParameterSetName = 'PullRequest')][switch]$PackForPullRequest,
     [string]$BaselineSource = 'https://api.nuget.org/v3/index.json',
     [Parameter(Mandatory)][string]$ApprovalsPath
 )
@@ -17,13 +19,16 @@ function Get-BaselineContent([uri]$Uri, [string]$Description) {
     }
 }
 
-function Get-PreviousVersion([string]$Path, [string]$Id) {
+function Get-LatestStableVersion([string]$Path, [string]$Id, [NuGet.Versioning.NuGetVersion]$Before) {
     $versions = Get-BaselineContent "$Path/index.json" "$Id version list" | ConvertFrom-Json
-    $previous = $versions.versions | ForEach-Object { [NuGet.Versioning.NuGetVersion]::Parse($_) } |
-        Where-Object { -not $_.IsPrerelease -and $_ -lt $release } |
+    $latest = $versions.versions | ForEach-Object { [NuGet.Versioning.NuGetVersion]::Parse($_) } |
+        Where-Object { -not $_.IsPrerelease -and ($null -eq $Before -or $_ -lt $Before) } |
         Sort-Object -Descending | Select-Object -First 1
-    if (-not $previous) { throw "$Id has no stable baseline below $versionLabel." }
-    return $previous.ToNormalizedString()
+    if (-not $latest) {
+        $limit = if ($null -ne $Before) { " below $Before" }
+        throw "$Id has no stable baseline$limit."
+    }
+    return $latest
 }
 
 function Get-BaselinePackageIds([string]$BaselineVersion) {
@@ -51,6 +56,10 @@ function Test-ApprovedAddition([string]$Key, [string]$Description) {
     return $true
 }
 
+function Add-UnapprovedChange([string]$Message) {
+    $errors.Add("$Message Set `"version`" in scripts/package-dependency-approvals.json to the upcoming release version and record the approval there.")
+}
+
 function Read-Package([System.IO.FileInfo]$File) {
     $zip = [IO.Compression.ZipFile]::OpenRead($File.FullName)
     try {
@@ -71,7 +80,7 @@ function Read-Package([System.IO.FileInfo]$File) {
                 $id = $spec.package.metadata.id
                 $description = "$id build asset '$path'"
                 if (-not (Test-ApprovedAddition "$id | buildAsset | $path" $description)) {
-                    $errors.Add("Unapproved $description.")
+                    Add-UnapprovedChange "Unapproved $description."
                 }
             }
         }
@@ -106,8 +115,9 @@ function Get-Contract([xml]$Spec, [string]$PackageVersion, [switch]$CheckPolicy)
                 $errors.Add("$($metadata.id) $tfm declares a floating version, exact pin or upper bound for $name ('$range').")
             }
         }
+        $include = (($dep.GetAttribute('include').ToLowerInvariant() -split '\s*,\s*' | Sort-Object -Unique) -join ',')
         $exclude = (($dep.GetAttribute('exclude').ToLowerInvariant() -split '\s*,\s*' | Sort-Object -Unique) -join ',')
-        $entries.Add("$tfm | dependency | $name", @{ Tfm = $tfm; Kind = 'dependency'; Name = $name; Range = $range; Value = "$range (exclude: $exclude)" })
+        $entries.Add("$tfm | dependency | $name", @{ Tfm = $tfm; Kind = 'dependency'; Name = $name; Range = $range; Value = "$range (include: $include; exclude: $exclude)" })
     }
     foreach ($reference in $metadata.SelectNodes("*[local-name()='frameworkReferences']/*[local-name()='group']/*[local-name()='frameworkReference']")) {
         $tfm = $reference.ParentNode.GetAttribute('targetFramework')
@@ -139,7 +149,7 @@ function Get-Contract([xml]$Spec, [string]$PackageVersion, [switch]$CheckPolicy)
 
 $summary = [Collections.Generic.List[string]]::new()
 $errors = [Collections.Generic.List[string]]::new()
-$summary.Add("### Package dependency diff for $Version")
+$summary.Add('### Package dependency diff')
 $summary.Add('')
 $summary.Add('```text')
 try {
@@ -149,11 +159,33 @@ try {
         if ($_ -match "^$([regex]::Escape($sdk)) \[(.+)\]$") { Join-Path $Matches[1] $sdk }
     }
     Add-Type -Path (Join-Path $sdkPath 'NuGet.Versioning.dll')
-    $release = [NuGet.Versioning.NuGetVersion]::Parse($Version)
-    $versionLabel = $release.ToNormalizedString()
     $approvals = Get-Content -LiteralPath $ApprovalsPath -Raw | ConvertFrom-Json
+
+    $index = Get-BaselineContent $BaselineSource 'the service index' | ConvertFrom-Json
+    $resource = $index.resources | Where-Object { $_.'@type' -eq 'PackageBaseAddress/3.0.0' } | Select-Object -First 1
+    if (-not $resource) { throw 'Baseline source does not expose a NuGet package base address.' }
+    $base = $resource.'@id'.TrimEnd('/')
+    $ignoreApprovals = $false
+    if ($PackForPullRequest) {
+        $baseline = Get-LatestStableVersion "$base/fastmoq" 'FastMoq'
+        $release = [NuGet.Versioning.NuGetVersion]::Parse($approvals.version)
+        if ($release -le $baseline) {
+            $summary.Add("NOTICE: Approvals version $($approvals.version) is already published; approvals are ignored.")
+            $ignoreApprovals = $true
+            $release = [NuGet.Versioning.NuGetVersion]::new($baseline.Major, $baseline.Minor, ($baseline.Patch + 1))
+        }
+    }
+    else {
+        $release = [NuGet.Versioning.NuGetVersion]::Parse($Version)
+        $baseline = Get-LatestStableVersion "$base/fastmoq" 'FastMoq' $release
+    }
+    $versionLabel = $release.ToNormalizedString()
+    $baselineVersion = $baseline.ToNormalizedString()
+    $summary[0] = "### Package dependency diff for $versionLabel"
+    $baselineIds = @(Get-BaselinePackageIds $baselineVersion)
+
     $approvedKeys = @{}
-    if ($approvals.version -ceq $versionLabel) {
+    if (-not $ignoreApprovals -and ($PackForPullRequest -or $approvals.version -ceq $versionLabel)) {
         foreach ($change in $approvals.changes) {
             if ([string]::IsNullOrWhiteSpace($change.reason)) { throw 'Each approval must include a reason.' }
             if ($change.kind -ceq 'newPackage') {
@@ -170,6 +202,12 @@ try {
         }
     }
 
+    if ($PackForPullRequest) {
+        $solution = Join-Path (Split-Path -Parent $PSScriptRoot) 'FastMoq-Release.sln'
+        dotnet pack $solution -c Release -o $PackageDirectory "/p:PackageVersion=$versionLabel"
+        if ($LASTEXITCODE -ne 0) { throw "Packing FastMoq $versionLabel failed (exit $LASTEXITCODE)." }
+    }
+
     $packages = @{}
     foreach ($file in Get-ChildItem -LiteralPath $PackageDirectory -Filter '*.nupkg' -File | Sort-Object Name) {
         $spec = Read-Package $file
@@ -179,29 +217,28 @@ try {
         }
         $packages.Add($id, (Get-Contract $spec $versionLabel -CheckPolicy))
     }
-    $index = Get-BaselineContent $BaselineSource 'the service index' | ConvertFrom-Json
-    $resource = $index.resources | Where-Object { $_.'@type' -eq 'PackageBaseAddress/3.0.0' } | Select-Object -First 1
-    if (-not $resource) { throw 'Baseline source does not expose a NuGet package base address.' }
-    $base = $resource.'@id'.TrimEnd('/')
-    $baselineVersion = Get-PreviousVersion "$base/fastmoq" 'FastMoq'
-    $baselineIds = @(Get-BaselinePackageIds $baselineVersion)
     foreach ($id in $baselineIds) {
         if (-not $packages.ContainsKey($id)) { $errors.Add("Missing baseline package $id.") }
     }
     foreach ($id in ($packages.Keys | Sort-Object)) {
         if ($id -notin $baselineIds) {
             if (-not (Test-ApprovedAddition "$id | newPackage" "new package $id")) {
-                $errors.Add("Unapproved new package $id.")
+                Add-UnapprovedChange "Unapproved new package $id."
             }
             continue
         }
         $path = "$base/$($id.ToLowerInvariant())"
-        $previousLabel = if ($id -ieq 'FastMoq') { $baselineVersion } else { Get-PreviousVersion $path $id }
-        [xml]$baseline = Get-BaselineContent "$path/$previousLabel/$($id.ToLowerInvariant()).nuspec" "$id $previousLabel nuspec"
-        if ($baseline.package.metadata.id -ine $id -or $baseline.package.metadata.version -cne $previousLabel) {
+        $previousLabel = if ($PackForPullRequest -or $id -ieq 'FastMoq') {
+            $baselineVersion
+        }
+        else {
+            (Get-LatestStableVersion $path $id $release).ToNormalizedString()
+        }
+        [xml]$baselineSpec = Get-BaselineContent "$path/$previousLabel/$($id.ToLowerInvariant()).nuspec" "$id $previousLabel nuspec"
+        if ($baselineSpec.package.metadata.id -ine $id -or $baselineSpec.package.metadata.version -cne $previousLabel) {
             throw "Baseline nuspec identity does not match $id $previousLabel."
         }
-        $before = Get-Contract $baseline $previousLabel
+        $before = Get-Contract $baselineSpec $previousLabel
         $after = $packages[$id]
         $summary.Add("${id}: $previousLabel -> $versionLabel")
         $changed = $false
@@ -219,7 +256,7 @@ try {
                 $approvedKeys.Remove($approvalKey)
             }
             else {
-                $errors.Add("$id unapproved change: $diff")
+                Add-UnapprovedChange "$id unapproved change: $diff"
                 $summary.Add("  UNAPPROVED $diff")
             }
         }
